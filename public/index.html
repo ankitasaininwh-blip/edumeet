@@ -158,6 +158,13 @@
       async function joinRoom(id) {
         roomId = id.trim();
         if (!roomId) return setStatus("Please enter a room code.");
+        const response = await fetch("/api/class-status");
+const classStatus = await response.json();
+
+if (!classStatus.started) {
+  setStatus("Class starts on 22 December at 4:00 PM IST.");
+  return;
+}
 
         try {
           localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
