@@ -5,6 +5,19 @@ const { Server } = require("socket.io");
 const path = require("path");
 
 const app = express();
+const CLASS_START = new Date("2026-12-22T16:00:00+05:30");
+
+function isClassStarted() {
+  return Date.now() >= CLASS_START.getTime();
+}
+
+app.get("/api/class-status", (req, res) => {
+  res.json({
+    started: isClassStarted(),
+    startTime: CLASS_START.toISOString()
+  });
+});
+
 const server = http.createServer(app);
 const io = new Server(server);
 
@@ -49,24 +62,33 @@ io.use((socket, next) => {
 });
 
 io.on("connection", (socket) => {
-  socket.on("join-room", (roomId, callback) => {
-    const room = io.sockets.adapter.rooms.get(roomId);
-    const count = room ? room.size : 0;
+ socket.on("join-room", (roomId, callback) => {
 
-    if (count >= 2) {
-      callback?.({ ok: false, message: "Room is full." });
-      return;
-    }
+  if (!isClassStarted()) {
+    callback?.({
+      ok: false,
+      message: "Class has not started yet. Please join at 4:00 PM IST."
+    });
+    return;
+  }
 
-    socket.join(roomId);
-    socket.data.roomId = roomId;
+  const room = io.sockets.adapter.rooms.get(roomId);
+  const count = room ? room.size : 0;
 
-    callback?.({ ok: true, isInitiator: count === 0 });
+  if (count >= 2) {
+    callback?.({ ok: false, message: "Room is full." });
+    return;
+  }
 
-    if (count === 1) {
-      socket.to(roomId).emit("peer-joined");
-    }
-  });
+  socket.join(roomId);
+  socket.data.roomId = roomId;
+
+  callback?.({ ok: true, isInitiator: count === 0 });
+
+  if (count === 1) {
+    socket.to(roomId).emit("peer-joined");
+  }
+});
 
   socket.on("signal", ({ roomId, data }) => {
     if (socket.data.roomId === roomId) {
