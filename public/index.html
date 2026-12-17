@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EduMeet</title>
+  <link rel="icon" type="image/png" href="/edumeet-logo.png">
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; font-family: Arial, sans-serif;
+      color: #f8fafc; background: #0f172a; display: flex;
+      align-items: center; justify-content: center; padding: 24px;
+    }
+    .app { width: min(100%, 980px); }
+    header { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:22px; }
+    h1 { font-size: 25px; margin:0; }
+    .status { color:#cbd5e1; font-size:14px; }
+    .videos { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+    .video-card { background:#1e293b; border:1px solid #334155; border-radius:16px; overflow:hidden; }
+    .video-wrap { position:relative; aspect-ratio:16/10; background:#020617; }
+    video { width:100%; height:100%; object-fit:cover; display:block; }
+    .placeholder {
+      position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+      color:#94a3b8; font-size:15px; pointer-events:none;
+    }
+    .name { padding:12px 14px; font-size:14px; color:#cbd5e1; }
+    .controls { display:flex; flex-wrap:wrap; gap:10px; justify-content:center; margin:20px 0; }
+    button {
+      border:0; border-radius:10px; padding:12px 17px; color:white;
+      background:#334155; font-size:14px; cursor:pointer;
+    }
+    button.primary { background:#2563eb; }
+    button.danger { background:#dc2626; }
+    button:disabled { opacity:.5; cursor:not-allowed; }
+    .join-box { display:flex; gap:10px; justify-content:center; margin:18px 0; }
+    input { width:min(320px, 60%); border:1px solid #475569; background:#1e293b; color:white; padding:12px; border-radius:10px; }
+    .hint { text-align:center; color:#94a3b8; font-size:13px; line-height:1.6; }
+    .hidden { display:none !important; }
+    @media (max-width:650px) {
+      body { padding:16px; }
+      .videos { grid-template-columns:1fr; }
+      header { align-items:flex-start; flex-direction:column; }
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header>
+      <h1>🎓 EduMeet</h1>
+      <div class="status" id="status">Create a room or join with a link</div>
+    </header>
+
+    <div id="desktopWarning" class="hidden">
+      <p>This classroom is available on a PC or laptop only. Please open this link on a computer.</p>
+    </div>
+
+    <section id="classroom">
+      <div class="videos">
+        <div class="video-card">
+          <div class="video-wrap">
+            <video id="localVideo" autoplay muted playsinline></video>
+            <div class="placeholder" id="localPlaceholder">Your camera will appear here</div>
+          </div>
+          <div class="name">You</div>
+        </div>
+        <div class="video-card">
+          <div class="video-wrap">
+            <video id="remoteVideo" autoplay playsinline></video>
+            <div class="placeholder" id="remotePlaceholder">Waiting for the other person…</div>
+          </div>
+          <div class="name">Other person</div>
+        </div>
+      </div>
+
+      <div class="join-box" id="joinBox">
+        <button class="primary" id="createBtn">Create classroom</button>
+        <input id="roomInput" placeholder="Enter room code" maxlength="40" />
+        <button id="joinBtn">Join</button>
+      </div>
+
+      <div class="controls hidden" id="callControls">
+        <button id="micBtn">Mute mic</button>
+        <button id="cameraBtn">Turn camera off</button>
+        <button id="copyBtn" class="primary">Copy invite link</button>
+        <button id="leaveBtn" class="danger">Leave class</button>
+      </div>
+      <p class="hint" id="helpText">Allow camera and microphone access when your browser asks.<br/>Only two people can join one room.</p>
+    </section>
+  </main>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const statusEl = document.getElementById("status");
+    const roomInput = document.getElementById("roomInput");
+    const localVideo = document.getElementById("localVideo");
+    const remoteVideo = document.getElementById("remoteVideo");
+    const localPlaceholder = document.getElementById("localPlaceholder");
+    const remotePlaceholder = document.getElementById("remotePlaceholder");
+    const joinBox = document.getElementById("joinBox");
+    const callControls = document.getElementById("callControls");
+    const helpText = document.getElementById("helpText");
+
+    // Best-effort device check. Browser user-agent checks can be bypassed.
+   const isMobile =
+  /Android|iPhone|iPad|iPod|Mobile|Windows Phone/i.test(navigator.userAgent) ||
+  navigator.userAgentData?.mobile === true ||
+  (navigator.maxTouchPoints > 1 &&
+   Math.min(window.innerWidth, window.innerHeight) < 700);
+
+    if (isMobile) {
+      document.getElementById("classroom").classList.add("hidden");
+      document.getElementById("desktopWarning").classList.remove("hidden");
+    } else {
+      const socket = io();
+      let roomId = "";
+      let localStream = null;
+      let peer = null;
+      let isInitiator = false;
+      let pendingCandidates = [];
+
+      const rtcConfig = {
+        iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
+      };
+
+      function setStatus(message) { statusEl.textContent = message; }
+
+      function sendSignal(data) {
+        socket.emit("signal", { roomId, data });
+      }
+
+      async function makePeer() {
+        if (peer) return peer;
+        peer = new RTCPeerConnection(rtcConfig);
+        localStream.getTracks().forEach(track => peer.addTrack(track, localStream));
+
+        peer.ontrack = (event) => {
+          remoteVideo.srcObject = event.streams[0];
+          remotePlaceholder.classList.add("hidden");
+        };
+        peer.onicecandidate = (event) => {
+          if (event.candidate) sendSignal({ type: "candidate", candidate: event.candidate });
+        };
+        peer.onconnectionstatechange = () => {
+          if (peer && peer.connectionState === "connected") setStatus("Connected — live class");
+          if (peer && ["disconnected", "failed"].includes(peer.connectionState)) setStatus("Connection interrupted");
+        };
+        return peer;
+      }
+
+      async function startCall() {
+        if (!isInitiator || !peer || peer.signalingState !== "stable") return;
+        const offer = await peer.createOffer();
+        await peer.setLocalDescription(offer);
+        sendSignal({ type: "offer", sdp: peer.localDescription });
+      }
+
+      async function joinRoom(id) {
+        roomId = id.trim();
+        if (!roomId) return setStatus("Please enter a room code.");
+
+        try {
+          localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+          localVideo.srcObject = localStream;
+          localPlaceholder.classList.add("hidden");
+        } catch (err) {
+          setStatus("Camera/microphone permission is required.");
+          return;
+        }
+
+        socket.emit("join-room", roomId, async (result) => {
+          if (!result || !result.ok) {
+            setStatus(result?.message || "Could not join this room.");
+            localStream.getTracks().forEach(track => track.stop());
+            localStream = null;
+            localVideo.srcObject = null;
+            localPlaceholder.classList.remove("hidden");
+            return;
+          }
+
+          isInitiator = result.isInitiator;
+          await makePeer();
+          joinBox.classList.add("hidden");
+          callControls.classList.remove("hidden");
+          helpText.textContent = "Share the invite link with one person. Keep this page open during the class.";
+          setStatus(isInitiator ? "Room joined — waiting for the other person" : "Joining classroom…");
+          history.replaceState({}, "", "?room=" + encodeURIComponent(roomId));
+        });
+      }
+
+      socket.on("peer-joined", async () => {
+        setStatus("Other person joined — connecting…");
+        if (!peer) await makePeer();
+        await startCall();
+      });
+
+      socket.on("signal", async (data) => {
+        if (!peer) await makePeer();
+        try {
+          if (data.type === "offer") {
+            await peer.setRemoteDescription(data.sdp);
+            const answer = await peer.createAnswer();
+            await peer.setLocalDescription(answer);
+            sendSignal({ type: "answer", sdp: peer.localDescription });
+            for (const c of pendingCandidates) await peer.addIceCandidate(c);
+            pendingCandidates = [];
+          } else if (data.type === "answer") {
+            await peer.setRemoteDescription(data.sdp);
+            for (const c of pendingCandidates) await peer.addIceCandidate(c);
+            pendingCandidates = [];
+          } else if (data.type === "candidate") {
+            if (peer.remoteDescription) await peer.addIceCandidate(data.candidate);
+            else pendingCandidates.push(data.candidate);
+          }
+        } catch (err) {
+          console.error("WebRTC signaling error:", err);
+          setStatus("Could not establish the video connection. Try again.");
+        }
+      });
+
+      socket.on("peer-left", () => {
+        remoteVideo.srcObject = null;
+        remotePlaceholder.classList.remove("hidden");
+        if (peer) peer.close();
+        peer = null;
+        pendingCandidates = [];
+        setStatus("The other person left the classroom.");
+      });
+
+      document.getElementById("createBtn").addEventListener("click", () => {
+        const id = Math.random().toString(36).slice(2, 10);
+        joinRoom(id);
+      });
+
+      document.getElementById("joinBtn").addEventListener("click", () => joinRoom(roomInput.value));
+      roomInput.addEventListener("keydown", e => { if (e.key === "Enter") joinRoom(roomInput.value); });
+
+      document.getElementById("micBtn").addEventListener("click", (e) => {
+        if (!localStream) return;
+        const track = localStream.getAudioTracks()[0];
+        if (!track) return;
+        track.enabled = !track.enabled;
+        e.currentTarget.textContent = track.enabled ? "Mute mic" : "Unmute mic";
+      });
+
+      document.getElementById("cameraBtn").addEventListener("click", (e) => {
+        if (!localStream) return;
+        const track = localStream.getVideoTracks()[0];
+        if (!track) return;
+        track.enabled = !track.enabled;
+        e.currentTarget.textContent = track.enabled ? "Turn camera off" : "Turn camera on";
+      });
+
+      document.getElementById("copyBtn").addEventListener("click", async () => {
+        const link = location.origin + "/?room=" + encodeURIComponent(roomId);
+        try {
+          await navigator.clipboard.writeText(link);
+          setStatus("Invite link copied.");
+        } catch {
+          window.prompt("Copy this invite link:", link);
+        }
+      });
+
+      document.getElementById("leaveBtn").addEventListener("click", () => {
+        if (localStream) localStream.getTracks().forEach(track => track.stop());
+        if (peer) peer.close();
+        socket.disconnect();
+        location.href = "/";
+      });
+
+      const params = new URLSearchParams(location.search);
+      const invitedRoom = params.get("room");
+      if (invitedRoom) {
+        roomInput.value = invitedRoom;
+        joinRoom(invitedRoom);
+      }
+    }
+  </script>
+</body>
+</html>
